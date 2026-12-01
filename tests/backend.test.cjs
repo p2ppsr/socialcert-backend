@@ -7,6 +7,7 @@ const { createXVerification } = require('../src/routes/handleXVerification')
 const { createDiscordVerification } = require('../src/routes/handleDiscordVerification')
 const { checkVerification } = require('../src/routes/checkVerification')
 const { issuerMetadata } = require('../src/routes/metadata')
+const { issuerNetwork, requireTerraWallet, terraCheckpoint, terraEmailRecipients } = require('../src/issuerNetwork')
 const { certificateType: emailType } = require('../src/certificates/emailcert')
 const { certificateType: xType } = require('../src/certificates/xcert')
 const { certificateType: discordType } = require('../src/certificates/discordcert')
@@ -148,6 +149,28 @@ test('concurrent duplicate CSR yields one signature/storage write and a pending 
   assert.equal(f.writes, 1)
 })
 
+test('Terra selects only the staging wallet, recipients and block checkpoint', async () => {
+  const stage = { NODE_ENV: 'staging', WALLET_STORAGE_URL: 'https://staging-storage.babbage.systems', TWILIO_ACCOUNT_SID: 'fixture', TWILIO_AUTH_TOKEN: 'fixture', TWILIO_SERVICE_SID: 'fixture', SOCIALCERT_TEST_EMAILS: ' First@example.invalid, second@example.invalid ' }
+  assert.deepEqual([...terraEmailRecipients(stage)], ['first@example.invalid', 'second@example.invalid'])
+  assert.throws(() => terraEmailRecipients({ ...stage, WALLET_STORAGE_URL: 'https://storage.babbage.systems' }))
+  assert.throws(() => terraEmailRecipients({ ...stage, NODE_ENV: 'production' }))
+  assert.throws(() => terraEmailRecipients({ ...stage, SOCIALCERT_TEST_EMAILS: '' }))
+  assert.equal(issuerNetwork('test'), 'test')
+  assert.equal(issuerNetwork('ttn'), 'ttn')
+  assert.throws(() => issuerNetwork('terra'))
+  const header = '00000020a453e000e21dd52569609a4cc10d2a4f2a8a2e00b8678b471d17186a00000000586dc28762b76c261e0f8304019f53e4fc4c5ed95d77e13185a86af656b2da055d93c46affff001d00a87231'
+  const wallet = {
+    getNetwork: async () => ({ network: 'testnet' }),
+    getHeaderForHeight: async ({ height }) => {
+      assert.equal(height, terraCheckpoint.height)
+      return { header }
+    }
+  }
+  await requireTerraWallet(wallet)
+  await assert.rejects(requireTerraWallet({ ...wallet, getNetwork: async () => ({ network: 'mainnet' }) }), /not on Terra/)
+  await assert.rejects(requireTerraWallet({ ...wallet, getHeaderForHeight: async () => ({ header: '00'.repeat(80) }) }), /checkpoint/)
+})
+
 function emailRoute(send, check, persist = async () => {}) {
   return createEmailVerification({
     provider: () => ({ verify: { v2: { services: () => ({
@@ -156,6 +179,20 @@ function emailRoute(send, check, persist = async () => {}) {
     writeVerifiedAttributes: persist
   })
 }
+test('Terra rejects out-of-scope email destinations before contacting the provider', async () => {
+  let calls = 0
+  const route = emailRoute(async () => { calls++; return { status: 'pending', to: email } }, async () => { calls++; return { status: 'approved', to: email } })
+  let res = response()
+  const auth = { identityKey: 'test-subject' }
+  const server = { network: 'ttn', testEmailRecipients: new Set([email]) }
+  await route.func({ body: { funcAction: 'sendEmail', email: 'outside@example.invalid' }, auth }, res, server)
+  assert.equal(res.statusCode, 403)
+  assert.equal(calls, 0)
+  res = response()
+  await route.func({ body: { funcAction: 'sendEmail', email }, auth }, res, server)
+  assert.equal(res.statusCode, 200)
+  assert.equal(calls, 1)
+})
 test('Email delivery waits for provider acceptance and never claims inbox delivery or false success', async () => {
   let resolve
   const pending = new Promise(done => { resolve = done })
@@ -283,6 +320,11 @@ test('metadata uses actual injected issuer identity and preserves enabled exact 
   assert.equal(metadata.verification.maxAgeSeconds, 900)
   assert.equal(metadata.revocation.supported, false)
   assert.equal(metadata.publication.required, false)
+  assert.equal(metadata.issuer.checkpoint, undefined)
+  const terra = await issuerMetadata(issuer, 'ttn')
+  assert.deepEqual(terra.issuer.checkpoint, terraCheckpoint)
+  assert.deepEqual(terra.families.filter(f => f.enabled).map(f => f.type), [emailType])
+  assert.equal(terra.publication.supported, false)
   await assert.rejects(() => issuerMetadata({ getPublicKey: async () => { throw new Error('unavailable') } }, 'test'))
 })
 

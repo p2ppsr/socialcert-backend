@@ -2,7 +2,7 @@
 
 SocialCert Key Registry Certificate Issuance Server
 
-A Stageline ("socialcert") deployment of the master branch of this repository is available at [https://staging-backend.socialcert.net](https://staging-backend.socialcert.net)
+The Terra Testnet QA frontend and backend use `staging.socialcert.net` and `staging-backend.socialcert.net`.
 
 Having a SocialCert certificate allows you to register your MetaNet Identity with the key registry.
 
@@ -37,3 +37,9 @@ no email delivery, wallet transactions or real certificate issuance. CI supplies
 an isolated Mongo service; offline image-build tests skip this integration suite.
 The deployment workflow supports `candidate_only=true` for amd64 build and push
 before operator canary qualification. Ordinary master pushes deploy production.
+
+## Terra Testnet QA
+
+Use `BSV_NETWORK=ttn`, `NODE_ENV=staging`, the Terra Wallet Storage endpoint, and a dedicated server identity and `staging_socialcert` database principal. Startup checks the issuer against a Terra block. The metadata tells the frontend how to distinguish Terra from another wallet that also reports `testnet` under BRC-100.
+
+Terra supports private Email certificates for configured QA inboxes. X, Discord and public attribute sharing are unavailable in this environment. QA may use a dedicated Twilio Verify service or the cluster-private QA mailbox. The latter accepts only configured `.invalid` addresses and supports short-lived, single-use codes bound to the authenticated wallet. Keep all mailbox, issuer and Mongo credentials in Network Ops custody.

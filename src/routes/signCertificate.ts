@@ -4,6 +4,7 @@ import type { CertifierRoute } from '../CertifierServer'
 import { certificateTypes, hasExactFields, validAttributes, VERIFICATION_MAX_AGE_MS } from '../certifier'
 import { beginIssuance, completeIssuance, getIssuance, findVerifiedAttributes, writeSignedCertificate } from '../utils/databaseHelpers'
 import { requireString, requireSubject, respondError, RouteError } from '../utils/routeErrors'
+import { certificateType as emailType } from '../certificates/emailcert'
 
 function canonical(value: any): string {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
@@ -21,7 +22,7 @@ export function createSignCertificate(dependencies = { beginIssuance, completeIs
         const subject = requireSubject(req)
         const type = requireString(req.body?.type, 'certificate type', 128)
         const selected = Object.prototype.hasOwnProperty.call(certificateTypes, type) ? certificateTypes[type] : undefined
-        if (!selected) throw new RouteError(400, 'ERR_CERT_TYPE', 'This certificate family is not enabled.')
+        if (!selected || (server.network === 'ttn' && type !== emailType)) throw new RouteError(400, 'ERR_CERT_TYPE', 'This certificate family is not enabled.')
         const { fields, masterKeyring } = req.body
         if (!hasExactFields(fields, selected.fields) || !hasExactFields(masterKeyring, selected.fields)) {
           throw new RouteError(400, 'ERR_EXPECTED_FIELDS', 'Supply exactly the required encrypted fields and field keys.')
