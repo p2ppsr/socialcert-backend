@@ -1,0 +1,26 @@
+name: Build SocialCert backend staging candidate
+on:
+  push:
+    branches: [codex/socialcert-terra-staging]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the staging image
+        run: |
+          docker build --platform linux/amd64 --provenance=false --build-arg SOURCE_COMMIT="$GITHUB_SHA" --tag socialcert-backend-staging:"$GITHUB_SHA" .
+          docker save socialcert-backend-staging:"$GITHUB_SHA" | gzip -1 > socialcert-backend.tar.gz
+          shasum -a 256 socialcert-backend.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: socialcert-backend-staging-image
+          path: |
+            socialcert-backend.tar.gz
+            SHA256SUMS
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
