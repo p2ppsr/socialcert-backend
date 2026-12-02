@@ -5,7 +5,7 @@ import { AuthMiddlewareOptions, createAuthMiddleware } from '@bsv/auth-express-m
 import { createPaymentMiddleware } from '@bsv/payment-express-middleware'
 import * as routes from './routes'
 import { issuerMetadata } from './routes/metadata'
-import { terraCertificateReceipt } from './routes/terraCertificateReceipt'
+import { isTerraAttemptId, terraCertificateReceipt } from './routes/terraCertificateReceipt'
 import { AuthRequest } from '@bsv/auth-express-middleware'
 import { issuerNetwork, IssuerNetwork } from './issuerNetwork'
 
@@ -28,6 +28,17 @@ export interface CertifierRoute {
   exampleBody?: object
   exampleResponse: object
   func: (req: AuthRequest, res: Response, server: CertifierServer) => Promise<any>
+}
+
+const terraFrontendOrigin = 'https://staging.socialcert.net'
+const terraDesktopOrigin = 'tauri://localhost'
+
+function isTerraIssuanceRequest(req: Request): boolean {
+  const method = req.method === 'OPTIONS' ? req.get('Access-Control-Request-Method') : req.method
+  if (method !== 'POST') return false
+  if (req.path === '/.well-known/auth') return true
+  const [, route, attemptId, action, ...extra] = req.path.split('/')
+  return route === 'terraAttempts' && isTerraAttemptId(attemptId) && action === 'signCertificate' && extra.length === 0
 }
 
 export class CertifierServer {
@@ -59,11 +70,17 @@ export class CertifierServer {
   private setupRoutes(): void {
     this.app.use(express.json({ limit: '30mb' }))
 
-    // This allows the API to be used everywhere when CORS is enforced
     this.app.use((req, res, next) => {
-      res.header('Access-Control-Allow-Origin', this.network === 'ttn' ? 'https://staging.socialcert.net' : '*')
+      const terra = this.network === 'ttn'
+      // Native wallets acquire certificates from their own origins. The
+      // handshake and sign request use BRC-103 with no credentialed CORS.
+      const nativeIssuance = terra && isTerraIssuanceRequest(req)
+      const desktop = nativeIssuance && req.get('Origin') === terraDesktopOrigin
+      res.header('Access-Control-Allow-Origin', terra ? (desktop ? terraDesktopOrigin : terraFrontendOrigin) : '*')
       res.header('Access-Control-Allow-Headers', '*')
-      res.header('Access-Control-Allow-Methods', '*')
+      res.header('Access-Control-Allow-Methods', desktop ? 'POST' : '*')
+      if (nativeIssuance) res.vary('Origin')
+      if (terra && req.method === 'OPTIONS') res.vary('Access-Control-Request-Method')
       res.header('Access-Control-Expose-Headers', '*')
       res.header('Access-Control-Allow-Private-Network', 'true')
       if (req.method === 'OPTIONS') {

@@ -3,8 +3,12 @@ import { certificateType } from '../certificates/emailcert'
 import { findVerifiedAttributes, getTerraReceipt } from '../utils/databaseHelpers'
 import { requireSubject, respondError, RouteError } from '../utils/routeErrors'
 
+export function isTerraAttemptId(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value)
+}
+
 export function terraAttemptId(value: unknown): string {
-  if (typeof value !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value)) {
+  if (!isTerraAttemptId(value)) {
     throw new RouteError(400, 'ERR_INPUT', 'A valid certificate attempt is required.')
   }
   return value

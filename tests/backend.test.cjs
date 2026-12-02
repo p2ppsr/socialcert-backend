@@ -1,6 +1,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { PrivateKey, ProtoWallet, Certificate, MasterCertificate, createNonce, verifyNonce, Utils } = require('@bsv/sdk')
+const { PrivateKey, ProtoWallet, Certificate, MasterCertificate, createNonce, verifyNonce, Utils, SessionManager } = require('@bsv/sdk')
+const { CertifierServer } = require('../src/CertifierServer')
 const { createSignCertificate } = require('../src/routes/signCertificate')
 const { createEmailVerification } = require('../src/routes/handleEmailVerification')
 const { createXVerification } = require('../src/routes/handleXVerification')
@@ -14,6 +15,56 @@ const { certificateType: discordType } = require('../src/certificates/discordcer
 
 const email = 'alice@example.invalid'
 const profile = { userName: 'synthetic-account', profilePhoto: 'https://example.invalid/avatar.png' }
+
+test('Terra browser preflight permits credential-free native issuance to exact BRC-103 endpoints', async () => {
+  const wallet = new ProtoWallet(PrivateKey.fromRandom())
+  const server = new CertifierServer({}, { wallet, network: 'ttn', port: 0,
+    testEmailRecipients: new Set([email]), sessionManager: new SessionManager(), monetize: false })
+  const listener = await new Promise(resolve => {
+    const bound = server.app.listen(0, '127.0.0.1', () => resolve(bound))
+  })
+  const base = 'http://127.0.0.1:' + listener.address().port
+  const sign = '/terraAttempts/1653af41-9358-427e-80ea-1d7bab7e7f12/signCertificate'
+  const auth = '/.well-known/auth'
+  const stage = 'https://staging.socialcert.net'
+  const origin = 'tauri://localhost'
+  try {
+    const preflight = async (path, method = 'POST', requestOrigin = origin) => {
+      const response = await fetch(base + path, {
+        method: 'OPTIONS',
+        headers: { Origin: requestOrigin, 'Access-Control-Request-Method': method,
+          'Access-Control-Request-Headers': 'content-type,x-bsv-auth-identity-key' }
+      })
+      assert.equal(response.status, 200)
+      assert.equal(response.headers.get('access-control-allow-credentials'), null)
+      return response
+    }
+    for (const path of [auth, sign]) {
+      const response = await preflight(path)
+      assert.equal(response.headers.get('access-control-allow-origin'), origin)
+      assert.equal(response.headers.get('access-control-allow-methods'), 'POST')
+      assert.match(response.headers.get('vary'), /Access-Control-Request-Method/i)
+      assert.match(response.headers.get('vary'), /\bOrigin\b/i)
+      for (const unapproved of ['null', 'http://tauri.localhost', 'https://example.invalid']) {
+        assert.equal((await preflight(path, 'POST', unapproved)).headers.get('access-control-allow-origin'), stage)
+      }
+      assert.equal((await preflight(path, 'GET')).headers.get('access-control-allow-origin'), stage)
+    }
+    for (const path of ['/handleEmailVerification', '/terraCertificateReceipt', '/signCertificate',
+      '/checkVerification', '/metadata', '/unknown', sign + '/extra', '/terraAttempts/not-a-uuid/signCertificate']) {
+      assert.equal((await preflight(path)).headers.get('access-control-allow-origin'), stage)
+    }
+    const unauthenticated = await fetch(base + sign, {
+      method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: '{}'
+    })
+    assert.equal(unauthenticated.headers.get('access-control-allow-origin'), origin)
+    assert.equal(unauthenticated.headers.get('access-control-allow-credentials'), null)
+    assert.equal(unauthenticated.status, 401)
+  } finally {
+    listener.closeAllConnections()
+    await new Promise(resolve => { listener.close(resolve) })
+  }
+})
 function response() {
   return { statusCode: 200, sends: 0, status(code) { this.statusCode = code; return this },
     json(body) { this.body = body; this.sends++; return this } }
@@ -377,8 +428,7 @@ test('local HTTP BRC authentication transports real encrypted issuance and leave
   const { CertifierServer } = require('../src/CertifierServer')
   const { AuthFetch } = require('@bsv/sdk')
   const f = await signingFixture()
-  const { SessionManager } = require('@bsv/sdk')
-  const service = new CertifierServer({}, { port: 0, wallet: f.issuer, monetize: false, sessionManager: new SessionManager() })
+    const service = new CertifierServer({}, { port: 0, wallet: f.issuer, monetize: false, sessionManager: new SessionManager() })
   // Test-only downstream route uses the production global authentication
   // middleware and the same signing handler with an isolated fixture store.
   service.app.post('/fixture-issuance', (req, res) => f.route.func(req, res, service))

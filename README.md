@@ -44,6 +44,8 @@ Use `BSV_NETWORK=ttn`, `NODE_ENV=staging`, the Terra Wallet Storage endpoint, an
 
 Terra supports private Email certificates for configured QA inboxes. X, Discord and public attribute sharing are unavailable in this environment. QA may use a dedicated Twilio Verify service or the cluster-private QA mailbox. The latter accepts only configured `.invalid` addresses and supports short-lived, single-use codes bound to the authenticated wallet. Keep all mailbox, issuer and Mongo credentials in Network Ops custody.
 
+The native macOS wallet origin `tauri://localhost` can call the BRC-103 handshake and the UUID-scoped signing route. These requests use BRC-103 authentication and the original one-use verification evidence. Email-code and receipt requests use the Terra frontend origin. CORS does not carry or authorize cookies.
+
 ### Recover a Terra email certificate
 
 Terra email verification accepts an opaque attempt ID. The authenticated wallet uses that ID in the signing path. The issuer stores one complete certificate receipt and returns the same response to a repeat of the identical signing request. A different signing request for that attempt can read the original receipt through the authenticated recovery endpoint.
