@@ -411,3 +411,50 @@ test('local HTTP BRC authentication transports real encrypted issuance and leave
     await new Promise(resolve => { listener.close(resolve) })
   }
 })
+
+test('Terra binds one exact issuance receipt to the verified attempt and authenticated wallet', async () => {
+  const { createTerraCertificateReceipt } = require('../src/routes/terraCertificateReceipt')
+  const f = await signingFixture()
+  const attemptId = '1653af41-9358-427e-80ea-1d7bab7e7f12'
+  f.evidence.attemptId = attemptId
+  let saved
+  f.dependencies.getTerraReceiptByRequest = async (subject, type, requestId) =>
+    saved?.identityKey === subject && saved.type === type && saved.requestId === requestId ? saved : null
+  f.dependencies.saveTerraReceipt = async (binding, requestId, signedCertificate, serverNonce, encryptedKeyring) =>
+    saved ??= { ...binding, _id: binding.attemptId, requestId, signedCertificate, serverNonce, encryptedKeyring }
+  const server = { wallet: f.issuer, network: 'ttn' }
+  const sign = async (body, id = attemptId) => {
+    const res = response()
+    await f.route.func({ body, auth: { identityKey: f.subject }, params: { attemptId: id } }, res, server)
+    return res
+  }
+  const route = createTerraCertificateReceipt({
+    findVerifiedAttributes: f.dependencies.findVerifiedAttributes,
+    getTerraReceipt: async binding => saved?.attemptId === binding.attemptId &&
+      saved.identityKey === binding.identityKey && saved.type === binding.type ? saved : null
+  })
+  const read = async (subject = f.subject) => {
+    const res = response()
+    res.setHeader = (key, value) => { assert.equal(key, 'Cache-Control'); assert.equal(value, 'no-store') }
+    await route.func({ body: { attemptId }, auth: {identityKey: subject} }, res, server)
+    return res
+  }
+  assert.deepEqual((await read()).body, { state: 'verified' })
+  const otherAttemptId = '563cd249-5894-424b-8048-2ad7f325b901'
+  assert.equal((await sign(f.body, otherAttemptId)).body.code, 'ERR_VERIFICATION_REQUIRED')
+  const differentNonce = await createNonce(f.client, f.issuerKey)
+  const competing = { ...f.body, clientNonce: differentNonce }
+  const results = await Promise.all([sign(f.body), sign(competing)])
+  assert.deepEqual(results.map(r => r.statusCode).sort(), [200, 409])
+  const winner = results[0].statusCode === 200 ? f.body : competing
+  const issued = results.find(r => r.statusCode === 200).body
+  f.evidence = undefined
+  assert.deepEqual((await sign(winner)).body, issued)
+  const recovered = (await read()).body
+  assert.equal(recovered.state, 'issued')
+  assert.equal(recovered.certificate.serialNumber, issued.certificate.serialNumber)
+  assert.equal(await Certificate.fromObject(recovered.certificate).verify(), true)
+  assert.deepEqual({ ...await MasterCertificate.decryptFields(f.client, recovered.encryptedKeyring, recovered.certificate.fields, f.issuerKey) }, { email })
+  assert.deepEqual((await read('another-wallet')).body, { state: 'unavailable' })
+  assert.equal(f.writes, 0)
+})

@@ -1,4 +1,5 @@
-import { MongoClient } from 'mongodb'
+import { MongoClient, MongoServerError } from 'mongodb'
+import type { WalletCertificate } from '@bsv/sdk'
 import { validAttributes, VERIFICATION_MAX_AGE_MS } from '../certifier'
 
 let mongoClient: MongoClient | null = null
@@ -28,12 +29,12 @@ export async function getMongoClient(): Promise<MongoClient> {
 
 export async function connectToMongoDB(): Promise<void> { await getMongoClient() }
 
-export async function writeVerifiedAttributes(identityKey: string, type: string, verifiedAttributes: Record<string, string>): Promise<void> {
+export async function writeVerifiedAttributes(identityKey: string, type: string, verifiedAttributes: Record<string, string>, attemptId?: string): Promise<void> {
   if (!identityKey || !validAttributes(type, verifiedAttributes)) throw new Error('Invalid verification decision')
   const client = await getMongoClient()
   await client.db(socialDatabaseName()).collection('verifications').updateOne(
     { identityKey, type },
-    { $set: { identityKey, type, verifiedAttributes, createdAt: new Date() } },
+    { $set: { identityKey, type, verifiedAttributes, createdAt: new Date(), ...(attemptId ? { attemptId } : {}) } },
     { upsert: true }
   )
 }
@@ -54,7 +55,54 @@ export async function writeSignedCertificate(identityKey: string, serialNumber: 
   )
 }
 
-// Existing request nonce/payload identifies an attempt, with no new wire member.
+interface TerraReceiptBinding {
+  attemptId: string
+  identityKey: string
+  type: string
+}
+
+interface TerraReceipt {
+  _id: string
+  identityKey: string
+  type: string
+  requestId: string
+  signedCertificate: WalletCertificate
+  serverNonce: string
+  encryptedKeyring: Record<string, string>
+  createdAt: Date
+}
+
+async function terraReceipts() {
+  const client = await getMongoClient()
+  return client.db(socialDatabaseName()).collection<TerraReceipt>('certifications')
+}
+
+export async function getTerraReceipt(binding: TerraReceiptBinding): Promise<TerraReceipt | null> {
+  return await (await terraReceipts()).findOne({ _id: binding.attemptId, identityKey: binding.identityKey, type: binding.type })
+}
+
+export async function getTerraReceiptByRequest(identityKey: string, type: string, requestId: string): Promise<TerraReceipt | null> {
+  return await (await terraReceipts()).findOne({ identityKey, type, requestId })
+}
+
+export async function saveTerraReceipt(binding: TerraReceiptBinding, requestId: string,
+  certificate: WalletCertificate, serverNonce: string, encryptedKeyring: Record<string, string>): Promise<TerraReceipt | null> {
+  const receipts = await terraReceipts()
+  const receipt: TerraReceipt = {
+    _id: binding.attemptId, identityKey: binding.identityKey, type: binding.type, requestId,
+    signedCertificate: certificate, serverNonce, encryptedKeyring, createdAt: new Date()
+  }
+  try {
+    const existing = await receipts.findOneAndUpdate({ _id: receipt._id }, { $setOnInsert: receipt },
+      { upsert: true, returnDocument: 'after' })
+    return existing.value?.identityKey === binding.identityKey && existing.value.type === binding.type ? existing.value : null
+  } catch (error) {
+    if (error instanceof MongoServerError && error.code === 11000) return await getTerraReceipt(binding)
+    throw error
+  }
+}
+
+// Existing request nonce/payload identifies a legacy attempt, with no new wire member.
 export async function getIssuance(id: string): Promise<any> {
   const client = await getMongoClient()
   return await client.db(socialDatabaseName()).collection('issuanceOperations').findOne({ _id: id as any })

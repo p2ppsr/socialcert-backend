@@ -43,3 +43,9 @@ before operator canary qualification. Ordinary master pushes deploy production.
 Use `BSV_NETWORK=ttn`, `NODE_ENV=staging`, the Terra Wallet Storage endpoint, and a dedicated server identity and `staging_socialcert` database principal. Startup checks the issuer against a Terra block. The metadata tells the frontend how to distinguish Terra from another wallet that also reports `testnet` under BRC-100.
 
 Terra supports private Email certificates for configured QA inboxes. X, Discord and public attribute sharing are unavailable in this environment. QA may use a dedicated Twilio Verify service or the cluster-private QA mailbox. The latter accepts only configured `.invalid` addresses and supports short-lived, single-use codes bound to the authenticated wallet. Keep all mailbox, issuer and Mongo credentials in Network Ops custody.
+
+### Recover a Terra email certificate
+
+Terra email verification accepts an opaque attempt ID. The authenticated wallet uses that ID in the signing path. The issuer stores one complete certificate receipt and returns the same response to a repeat of the identical signing request. A different signing request for that attempt can read the original receipt through the authenticated recovery endpoint.
+
+Only the original wallet can read the recovery record. The response carries the signed certificate and its encrypted field keyring so the wallet can check its storage or explicitly save the original certificate. Verification codes and plaintext email addresses are absent from the recovery record.

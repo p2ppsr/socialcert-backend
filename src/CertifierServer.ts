@@ -5,6 +5,7 @@ import { AuthMiddlewareOptions, createAuthMiddleware } from '@bsv/auth-express-m
 import { createPaymentMiddleware } from '@bsv/payment-express-middleware'
 import * as routes from './routes'
 import { issuerMetadata } from './routes/metadata'
+import { terraCertificateReceipt } from './routes/terraCertificateReceipt'
 import { AuthRequest } from '@bsv/auth-express-middleware'
 import { issuerNetwork, IssuerNetwork } from './issuerNetwork'
 
@@ -116,9 +117,13 @@ export class CertifierServer {
       routes.signCertificate,
       routes.checkVerification,
       routes.checkEmailVerification,
-      ...(this.network === 'ttn' ? [] : [routes.checkXVerification, routes.checkDiscordVerification])
+      ...(this.network === 'ttn' ? [terraCertificateReceipt] : [routes.checkXVerification, routes.checkDiscordVerification])
       // routes.revokeCertificate
     ]
+
+    if (this.network === 'ttn') {
+      theRoutes.push({ ...routes.signCertificate, path: '/terraAttempts/:attemptId/signCertificate' })
+    }
 
     for (const route of theRoutes) {
       this.app[route.type](`${route.path}`, async (req: Request, res: Response) => {

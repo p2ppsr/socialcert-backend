@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import twilio from 'twilio'
 import RequestClient from 'twilio/lib/base/RequestClient'
 import type { CertifierRoute } from '../CertifierServer'
@@ -6,10 +7,11 @@ import { PROVIDER_TIMEOUT_MS, validAttributes } from '../certifier'
 import { writeVerifiedAttributes } from '../utils/databaseHelpers'
 import { requireSubject, requireString, respondError, RouteError } from '../utils/routeErrors'
 import { sendTestEmail, verifyTestEmail } from '../auth/terraEmail'
+import { terraAttemptId } from './terraCertificateReceipt'
 
 const defaultProvider = () => twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN, { httpClient: new RequestClient({ timeout: PROVIDER_TIMEOUT_MS }) })
 
-export function createEmailVerification(dependencies = { provider: defaultProvider, writeVerifiedAttributes }): CertifierRoute {
+export function createEmailVerification(dependencies = { provider: defaultProvider, writeVerifiedAttributes, verifyTestEmail }): CertifierRoute {
   return {
     type: 'post', path: '/handleEmailVerification', summary: 'Verify access to a mailbox.',
     exampleResponse: { verificationStatus: true, certType: certificateType },
@@ -33,14 +35,16 @@ export function createEmailVerification(dependencies = { provider: defaultProvid
           return res.status(200).json({ emailSentStatus: true, sentEmail: email })
         }
         const code = requireString(req.body.verificationCode, 'verification code', 16)
+        const attemptId = server?.network === 'ttn' ? terraAttemptId(req.body.attemptId ?? randomUUID()) : undefined
         if (privateMailbox) {
-          if (!await verifyTestEmail(subject, email, code)) return res.status(200).json({ verificationStatus: false })
+          if (!await dependencies.verifyTestEmail(subject, email, code)) return res.status(200).json({ verificationStatus: false })
         } else {
           const result = await dependencies.provider().verify.v2.services(process.env.TWILIO_SERVICE_SID).verificationChecks.create({ to: email, code })
           if (result.status !== 'approved' || result.to !== email) return res.status(200).json({ verificationStatus: false })
         }
-        await dependencies.writeVerifiedAttributes(subject, certificateType, { email })
-        return res.status(200).json({ verificationStatus: true, certType: certificateType })
+        if (attemptId) await dependencies.writeVerifiedAttributes(subject, certificateType, { email }, attemptId)
+        else await dependencies.writeVerifiedAttributes(subject, certificateType, { email })
+        return res.status(200).json({ verificationStatus: true, certType: certificateType, ...(attemptId ? { attemptId } : {}) })
       } catch (error) { return respondError(res, error) }
     }
   }
