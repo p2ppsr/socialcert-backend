@@ -154,3 +154,31 @@ test('shared Mongo authentication: replicas, restart, concurrency, expiry and re
     await client.close()
   }
 })
+
+test('Mongo stores one complete Terra issuance through concurrent and repeated delivery', { skip: !mongoUrl }, async t => {
+  const { getMongoClient, getTerraReceipt, getTerraReceiptByRequest, saveTerraReceipt, socialDatabaseName } =
+    require('../src/utils/databaseHelpers')
+  const previous = { nodeEnv: process.env.NODE_ENV, connection: process.env.SIGNIA_DB_CONNECTION }
+  process.env.NODE_ENV = 'socialcert_receipt_test_' + process.pid + '_' + Date.now()
+  process.env.SIGNIA_DB_CONNECTION = mongoUrl
+  const client = await getMongoClient()
+  const db = client.db(socialDatabaseName())
+  t.after(async () => {
+    await db.dropDatabase()
+    await client.close()
+    if (previous.nodeEnv === undefined) delete process.env.NODE_ENV
+    else process.env.NODE_ENV = previous.nodeEnv
+    if (previous.connection === undefined) delete process.env.SIGNIA_DB_CONNECTION
+    else process.env.SIGNIA_DB_CONNECTION = previous.connection
+  })
+  const binding = { attemptId: '1653af41-9358-427e-80ea-1d7bab7e7f12', identityKey: 'fixture-wallet', type: 'fixture-email-type' }
+  const results = await Promise.all(Array.from({length: 8}, (_, index) => saveTerraReceipt(
+    binding, 'request-' + index, { serialNumber: 'serial-' + index }, 'nonce-' + index, { email: 'encrypted-keyring-' + index }
+  )))
+  assert.equal(new Set(results.map(receipt => receipt.requestId)).size, 1)
+  const first = results[0]
+  assert.deepEqual(await getTerraReceipt(binding), first)
+  assert.deepEqual(await getTerraReceiptByRequest(binding.identityKey, binding.type, first.requestId), first)
+  assert.equal(await getTerraReceipt({ ...binding, identityKey: 'other-wallet' }), null)
+  assert.equal(await db.collection('certifications').countDocuments(), 1)
+})

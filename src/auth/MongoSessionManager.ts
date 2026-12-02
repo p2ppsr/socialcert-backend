@@ -1,4 +1,4 @@
-import { AsyncSessionManager, PeerSession } from '@bsv/sdk'
+import type { AsyncSessionManager, PeerSession } from '@bsv/sdk/auth'
 import { Collection, Db, MongoServerError } from 'mongodb'
 import { createHash } from 'crypto'
 
