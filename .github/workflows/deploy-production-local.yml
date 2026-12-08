@@ -1,10 +1,6 @@
 name: Deploy Production Local
 
 on:
-  push:
-    branches:
-      - master
-      - production
   workflow_dispatch:
     inputs:
       source_sha:

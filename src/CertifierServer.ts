@@ -1,14 +1,19 @@
-import { AsyncSessionManager, WalletInterface } from '@bsv/sdk'
+import type { WalletInterface } from '@bsv/sdk'
+import type { AsyncSessionManager } from '@bsv/sdk/auth'
 import express, { Request, Response } from 'express'
 import { AuthMiddlewareOptions, createAuthMiddleware } from '@bsv/auth-express-middleware'
 import { createPaymentMiddleware } from '@bsv/payment-express-middleware'
 import * as routes from './routes'
 import { issuerMetadata } from './routes/metadata'
+import { isTerraAttemptId, terraCertificateReceipt } from './routes/terraCertificateReceipt'
 import { AuthRequest } from '@bsv/auth-express-middleware'
+import { issuerNetwork, IssuerNetwork } from './issuerNetwork'
 
 export interface CertifierServerOptions {
   port: number
   wallet: WalletInterface
+  network?: IssuerNetwork
+  testEmailRecipients?: ReadonlySet<string>
   sessionManager: AsyncSessionManager
   checkAuthStore?: () => Promise<void>
   monetize: boolean
@@ -25,10 +30,23 @@ export interface CertifierRoute {
   func: (req: AuthRequest, res: Response, server: CertifierServer) => Promise<any>
 }
 
+const terraFrontendOrigin = 'https://staging.socialcert.net'
+const terraDesktopOrigin = 'tauri://localhost'
+
+function isTerraIssuanceRequest(req: Request): boolean {
+  const method = req.method === 'OPTIONS' ? req.get('Access-Control-Request-Method') : req.method
+  if (method !== 'POST') return false
+  if (req.path === '/.well-known/auth') return true
+  const [, route, attemptId, action, ...extra] = req.path.split('/')
+  return route === 'terraAttempts' && isTerraAttemptId(attemptId) && action === 'signCertificate' && extra.length === 0
+}
+
 export class CertifierServer {
   private readonly app = express()
   private readonly port: number
   wallet: WalletInterface
+  readonly network: IssuerNetwork
+  readonly testEmailRecipients?: ReadonlySet<string>
   private readonly monetize: boolean
   private readonly calculateRequestPrice?: (req: Request) => number | Promise<number>
   private readonly sessionManager: AsyncSessionManager
@@ -37,6 +55,9 @@ export class CertifierServer {
   constructor(storage: any, options: CertifierServerOptions) {
     this.port = options.port
     this.wallet = options.wallet
+    this.network = options.network ?? issuerNetwork(process.env.BSV_NETWORK || 'main')
+    this.testEmailRecipients = options.testEmailRecipients
+    if (this.network === 'ttn' && !this.testEmailRecipients?.size) throw new Error('Missing test recipient policy')
     this.monetize = options.monetize
     this.calculateRequestPrice = options.calculateRequestPrice
     if (!options.sessionManager) throw new Error('Shared authentication sessions are required')
@@ -49,11 +70,17 @@ export class CertifierServer {
   private setupRoutes(): void {
     this.app.use(express.json({ limit: '30mb' }))
 
-    // This allows the API to be used everywhere when CORS is enforced
     this.app.use((req, res, next) => {
-      res.header('Access-Control-Allow-Origin', '*')
+      const terra = this.network === 'ttn'
+      // Native wallets acquire certificates from their own origins. The
+      // handshake and sign request use BRC-103 with no credentialed CORS.
+      const nativeIssuance = terra && isTerraIssuanceRequest(req)
+      const desktop = nativeIssuance && req.get('Origin') === terraDesktopOrigin
+      res.header('Access-Control-Allow-Origin', terra ? (desktop ? terraDesktopOrigin : terraFrontendOrigin) : '*')
       res.header('Access-Control-Allow-Headers', '*')
-      res.header('Access-Control-Allow-Methods', '*')
+      res.header('Access-Control-Allow-Methods', desktop ? 'POST' : '*')
+      if (nativeIssuance) res.vary('Origin')
+      if (terra && req.method === 'OPTIONS') res.vary('Access-Control-Request-Method')
       res.header('Access-Control-Expose-Headers', '*')
       res.header('Access-Control-Allow-Private-Network', 'true')
       if (req.method === 'OPTIONS') {
@@ -77,7 +104,7 @@ export class CertifierServer {
     this.app.get('/metadata', async (_req: Request, res: Response) => {
       try {
         res.setHeader('Cache-Control', 'no-store')
-        res.status(200).json(await issuerMetadata(this.wallet))
+        res.status(200).json(await issuerMetadata(this.wallet, this.network))
       } catch {
         res.status(503).json({ status: 'error', code: 'ERR_ISSUER_UNAVAILABLE', description: 'Issuer information is unavailable. Try again later.' })
       }
@@ -107,10 +134,13 @@ export class CertifierServer {
       routes.signCertificate,
       routes.checkVerification,
       routes.checkEmailVerification,
-      routes.checkXVerification,
-      routes.checkDiscordVerification
+      ...(this.network === 'ttn' ? [terraCertificateReceipt] : [routes.checkXVerification, routes.checkDiscordVerification])
       // routes.revokeCertificate
     ]
+
+    if (this.network === 'ttn') {
+      theRoutes.push({ ...routes.signCertificate, path: '/terraAttempts/:attemptId/signCertificate' })
+    }
 
     for (const route of theRoutes) {
       this.app[route.type](`${route.path}`, async (req: Request, res: Response) => {
